@@ -1,51 +1,59 @@
 # High Concurrent Crawler
 
-## Description
+A Python prototype for discovering and ranking web pages. A pool of workers fetches pages for each breadth-first layer, and HITS assigns hub and authority scores to the resulting link graph. The repository also includes an experimental Kafka pipeline for news classification and downstream processing.
 
-High Concurrent Crawler is a Python-based web crawler designed for high concurrency and efficiency. It reads URLs from a source file and performs breadth-first search (BFS) with a depth of 3. The crawler uses the HITS algorithm to classify web pages as hubs or authorities. Content from authority pages is then fetched and saved for further analysis.
+## Try the crawler locally
 
-## Features
+Use Python 3.11 with the pinned Kafka client. The crawler modules open a Kafka connection on
+import, so start a broker on `localhost:9092`. The command below starts one with Docker.
 
-- **High Concurrency**: Utilizes Python's `concurrent.futures` module to send HTTP requests concurrently.
-- **Breadth-First Search**: Implements BFS to crawl web pages up to a specified depth.
-- **HITS Algorithm**: Determines hub and authority scores for each web page.
-- **Content Extraction**: Fetches and saves content from authority pages.
-- **Modular Design**: Clean and organized code structure with separate modules for fetching, parsing, BFS, and HITS.
+```bash
+docker run --rm -d --name crawler-kafka -p 127.0.0.1:9092:9092 apache/kafka:3.9.1
+```
 
+Wait for Kafka to start, then install the dependencies and serve a two-page test site from the
+repository root.
 
-## Installation
+```bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 
-1. **Clone the repository**:
-    ```bash
-    git clone https://github.com/your-username/high_concurrent_crawler.git
-    cd high_concurrent_crawler
-    ```
+site_dir="$(mktemp -d)"
+printf '<a href="/article.html">Article</a>\n' > "$site_dir/index.html"
+printf '<p>Sample article</p>\n' > "$site_dir/article.html"
+python -m http.server 8765 --bind 127.0.0.1 --directory "$site_dir"
+```
 
-2. **Create and activate a virtual environment**:
-    ```bash
-    python3 -m venv venv
-    source venv/bin/activate  # On Windows use `venv\Scripts\activate`
-    ```
+In a second terminal at the repository root, crawl two layers and print the URLs in descending authority order.
 
-3. **Install dependencies**:
-    ```bash
-    pip install -r requirements.txt
-    ```
+```bash
+source .venv/bin/activate
+python - <<'PY'
+from producer_api.bfs import breadth_first_search
+from producer_api.hits import filter_authorities
 
-## Usage
+urls, graph = breadth_first_search(["http://127.0.0.1:8765/"], depth=2)
+print(*filter_authorities(urls, graph), sep="\n")
+PY
+```
 
-1. **Configure the source file and other settings** in `config.py`.
+The article URL appears first, followed by the seed URL. Stop the test server with Ctrl+C
+and remove the demo broker with `docker stop crawler-kafka`.
 
-2. **Run the crawler**:
-    ```bash
-    python main.py
-    ```
+## News pipeline
 
-## Contributions
+The pipeline entry point is `python main.py` from the repository root. It reads `SOURCE_FILE` as one URL per line, crawls to `SEARCH_DEPTH`, and sends fetched HTML to the `producer.news` Kafka topic. The default `test.tsv` is a local input to create before running it. [Configuration](config.py)
 
-Contributions are welcome! Please submit a pull request or open an issue to discuss your ideas.
+The downstream stages need Kafka, Elasticsearch, and Redis on their configured local endpoints, plus `elasticsearch`, `redis`, `nltk`, `scikit-learn`, `torch`, `transformers`, and a trained BERT model at `MODEL_DIR`. The crawler example uses the Kafka broker alone.
+
+| Path | Role |
+| --- | --- |
+| [`producer_api/`](producer_api/) | HTTP fetching, link extraction, BFS, and HITS ranking |
+| [`classifier/`](classifier/) | Model training code and the BBC news dataset snapshot |
+| [`categorize_service/`](categorize_service/) and [`collector_service/`](collector_service/) | Categorization, keyword extraction, and storage |
+| [`publisher_api/`](publisher_api/) | Clustering and publishing experiments |
 
 ## License
 
-This project is licensed under the MIT License.
-
+[MIT](LICENSE)
